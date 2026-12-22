@@ -1,5 +1,5 @@
 /* Hanasu offline service worker. VERSION and ENGINE are replaced at build time. */
-const VERSION='hanasu-baf2c2fb476f',ENGINE='hanasu-engine-ca0968fabbc2';
+const VERSION='hanasu-28770d1f9fdf',ENGINE='hanasu-engine-ca0968fabbc2';
 const CORE=['./','./index.html','./manifest.webmanifest','./icon-180.png','./icon-192.png','./icon-512.png','./icon-maskable-512.png'];
 const ENG=['./engine/wllama.js','./engine/wllama.wasm'];
 /* The AI engine (10 MB) has its own cache, so app updates don't download it again. */

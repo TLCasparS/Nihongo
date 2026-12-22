@@ -5343,6 +5343,8 @@ function aiRealFix(mine,fix){const w=x=>x.toLowerCase().replace(/\bwo\b/g,'o').s
  return!aiSame(mine,fix)&&b.some(x=>!a.includes(x)&&x!==cjN('watashi')&&x!==cjN('wa'))}
 /* Keeps the last error for the setup page, so a problem on a phone can be reported. */
 function aiErr(e){AI.err=`${wlKey||AI.model||''}: ${String(e&&e.message||e&&e.code||e).slice(0,220)}`;aiSave()}
+/* A broken graphics chip driver gives the same sign over and over (@@@@@) or unreadable characters. */
+const aiGarbled=t=>/([^\s\-_=.。…~〜*ー])\1{9,}/.test(t)||(t.match(/\ufffd/g)||[]).length>3;
 /* One request at a time: messages in, text out. */
 function aiRun(messages,o={}){const once=async()=>{let tick=0;try{
   await aiLoad();const s0=Date.now(),think=()=>aiStatus(T('The offline AI is thinking…','Die Offline-KI denkt nach…')+` ${Math.round((Date.now()-s0)/1000)} s`);
@@ -5354,6 +5356,7 @@ function aiRun(messages,o={}){const once=async()=>{let tick=0;try{
     if(o.onText)o.onText(text);else if(!o.quiet&&n%8===0)aiStatus(T(`The offline AI is writing… (${n})`,`Die Offline-KI schreibt… (${n})`))}});
   if(n>8){AI.speed[wlKey]=+((n-1)/((performance.now()-t0)/1000)).toFixed(1);aiSave()}
   if(!text.trim())throw new Error('empty');
+  if(aiGarbled(text))throw new Error('garbled output: '+text.trim().slice(0,12));
  if(o.schema||o.json)parseJSON(text);return text}
  catch(e){if(!(e&&e.code==='none')){aiErr(e);await aiUnload()}throw e}
  finally{clearInterval(tick);aiStatus('')}};
@@ -5459,6 +5462,7 @@ async function aiGet(m){if(aiDl)return;const ac=new AbortController();aiDl={id:m
  finally{if(lock)lock.release().catch(()=>{});aiDl=null;aiRedraw()}}
 async function aiTest(){aiMsg=T('Testing…','Test läuft…');aiRedraw();const t0=performance.now();
  try{const r=await aiRun([{role:'user',content:'日本語で短く自己紹介をしてください。二文だけ。'}],{max:90,quiet:true,onText:t=>{const el=document.getElementById('aimsg');if(el)el.textContent=t}});
+  if(!JPC.test(r))throw new Error('no Japanese in the answer: '+r.trim().slice(0,40));
   aiMsg=`✓ ${r.trim()}\n${T('It works.','Es funktioniert.')} ${((performance.now()-t0)/1000).toFixed(0)} s, ${AI.speed[wlKey]||'?'} ${T('tokens per second','Tokens pro Sekunde')} (${wlKey.endsWith('gpu')?T('graphics chip','Grafikchip'):T('processor','Prozessor')}).`;aiCrash=false;AI.err='';aiSave()}
  catch(e){console.warn(e);aiMsg=T('The test failed: ','Der Test ist fehlgeschlagen: ')+String(e&&e.message||e).slice(0,200)}
  aiRedraw()}
@@ -5472,6 +5476,9 @@ const route0=route;route=function(){if(location.hash!=='#ai'){route0();
  if((S.set.lang||'en')!==curLang)setLang(S.set.lang||'en');document.querySelectorAll('[data-nav]').forEach(a=>a.removeAttribute('aria-current'));cur=null;viewAI();badge()};
 document.getElementById('syncinfo').insertAdjacentHTML('beforebegin',`<div class="opt"><span>${T('Offline AI','Offline-KI')}</span><a class="btn ghost" href="#ai" id="aiopen">${T('Set up','Einrichten')}</a></div>`);
 document.getElementById('aiopen').onclick=()=>panel.classList.remove('on');
+/* When a new version has been fetched, offer it instead of waiting for the next start. */
+if('serviceWorker' in navigator&&navigator.serviceWorker.controller)navigator.serviceWorker.addEventListener('controllerchange',()=>{
+ const b=document.createElement('button');b.className='btn c';b.id='aiupd';b.textContent=T('New version ready. Tap to update','Neue Version bereit. Zum Aktualisieren tippen');b.style.cssText='position:fixed;left:12px;right:12px;bottom:16px;z-index:60;margin:auto;max-width:420px';b.onclick=()=>location.reload();document.body.appendChild(b)});
 aiScan().then(()=>{if(sample&&!talk.msgs.length&&/^#(talk|diary|me$|mission|read|ai|ph)/.test(location.hash))route();else aiRedraw()});
 
 route();
