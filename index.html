@@ -5311,7 +5311,8 @@ let AI={model:null,gpu:null,cards:false,speed:{}};try{Object.assign(AI,JSON.pars
 const aiSave=()=>{try{localStorage.setItem(AI_KEY,JSON.stringify(AI))}catch(e){}};
 const aiModel=()=>AI_MODELS.find(m=>m.id===AI.model);
 let wl=null,wlKey='',aiChain=Promise.resolve(),aiHave=new Set(),aiCrash=false,aiDl=null,aiMsg='';
-/* A load that never finished means the phone closed the app: next time use the processor instead of the graphics chip. */
+/* The processor is the default: on Adreno phones the graphics chip gives garbled text or crashes, and is slower.
+   AI.gpu===true only if the learner picked the graphics chip. A load that never finished means the phone closed the app. */
 try{const t=localStorage.getItem(AI_TRY);if(t){localStorage.removeItem(AI_TRY);aiCrash=true;if(t==='gpu'){AI.gpu=false;aiSave()}}}catch(e){}
 
 function aiStatus(t){let el=document.getElementById('aistat');if(!t){if(el)el.remove();return}
@@ -5333,25 +5334,31 @@ async function aiLoad(){const m=aiModel();if(!m)throw{code:'none'};
   catch(e){try{await w.exit()}catch(_){}throw e}
   finally{localStorage.removeItem(AI_TRY)}
   wl=w;wlKey=key};
- const canGpu=AI.gpu!==false&&!!navigator.gpu&&!!(await navigator.gpu.requestAdapter().catch(()=>null));
- if(canGpu){try{return await start(true)}catch(e){if(e&&e.code==='none')throw e;console.warn('gpu load failed',e);AI.gpu=false;aiSave()}}
+ const canGpu=AI.gpu===true&&!!navigator.gpu&&!!(await navigator.gpu.requestAdapter().catch(()=>null));
+ if(canGpu){try{return await start(true)}catch(e){if(e&&e.code==='none')throw e;console.warn('gpu load failed',e);aiErr(e);AI.gpu=false;aiSave()}}
  return start(false)}
 /* Small models "correct" good lines by dropping words or adding watashi wa. Those are not mistakes, so ignore them. */
 function aiRealFix(mine,fix){const w=x=>x.toLowerCase().replace(/\bwo\b/g,'o').split(/[^a-zāīūēō']+/).filter(Boolean).map(cjN),a=w(mine),b=w(fix);
  if(JPC.test(mine)||JPC.test(fix))return!aiSame(mine,fix);
  return!aiSame(mine,fix)&&b.some(x=>!a.includes(x)&&x!==cjN('watashi')&&x!==cjN('wa'))}
+/* Keeps the last error for the setup page, so a problem on a phone can be reported. */
+function aiErr(e){AI.err=`${wlKey||AI.model||''}: ${String(e&&e.message||e&&e.code||e).slice(0,220)}`;aiSave()}
 /* One request at a time: messages in, text out. */
-function aiRun(messages,o={}){const job=async()=>{try{
-  await aiLoad();aiStatus(o.quiet?'':T('The offline AI is thinking…','Die Offline-KI denkt nach…'));
+function aiRun(messages,o={}){const once=async()=>{let tick=0;try{
+  await aiLoad();const s0=Date.now(),think=()=>aiStatus(T('The offline AI is thinking…','Die Offline-KI denkt nach…')+` ${Math.round((Date.now()-s0)/1000)} s`);
+  if(!o.quiet){think();tick=setInterval(think,1000)}
   let text='',n=0,t0=0;
   await wl.createChatCompletion({messages,stream:true,max_tokens:o.max||1400,temperature:o.temp??0.6,top_p:0.9,top_k:40,cache_prompt:true,chat_template_kwargs:{enable_thinking:false},
    ...(o.schema?{response_format:{type:'json_schema',json_schema:{name:'out',schema:o.schema}}}:o.json?{response_format:{type:'json_object'}}:{}),
-   onData:c=>{const d=c&&c.choices&&c.choices[0]&&c.choices[0].delta;const s=d&&d.content;if(!s)return;if(!n++)t0=performance.now();text+=s;
+   onData:c=>{const d=c&&c.choices&&c.choices[0]&&c.choices[0].delta;const s=d&&d.content;if(!s)return;if(!n++){t0=performance.now();clearInterval(tick);if(o.onText)aiStatus('')}text+=s;
     if(o.onText)o.onText(text);else if(!o.quiet&&n%8===0)aiStatus(T(`The offline AI is writing… (${n})`,`Die Offline-KI schreibt… (${n})`))}});
   if(n>8){AI.speed[wlKey]=+((n-1)/((performance.now()-t0)/1000)).toFixed(1);aiSave()}
-  if(!text.trim())throw new Error('empty');return text}
- catch(e){if(!(e&&e.code==='none'))await aiUnload();throw e}
- finally{aiStatus('')}};
+  if(!text.trim())throw new Error('empty');
+ if(o.schema||o.json)parseJSON(text);return text}
+ catch(e){if(!(e&&e.code==='none')){aiErr(e);await aiUnload()}throw e}
+ finally{clearInterval(tick);aiStatus('')}};
+ /* If it fails, start fresh once, on the processor. */
+ const job=async()=>{try{return await once()}catch(e){if(e&&e.code==='none')throw e;console.warn('retrying',e);if(AI.gpu){AI.gpu=false;aiSave()}return once()}};
  const p=aiChain.then(job,job);aiChain=p.catch(()=>{});return p}
 
 /* ---------- readings: the model writes "sentence // romaji", the app builds furigana from it ----------
@@ -5412,13 +5419,13 @@ ${pick.goals?'"goals": the numbers of all goals the learner has reached so far.\
  try{const raw=await aiRun(keep,{schema:{type:'object',properties:props,required:Object.keys(props),additionalProperties:false},max:500,onText:live});
   const o=parseJSON(raw);if(talk!==mine||talk.id!==id)return;
   const lastMe=[...talk.msgs].reverse().find(m=>m.who==='me');
-  if(lastMe&&!lastMe.fb&&o.fix&&o.fix_romaji&&aiRealFix(lastMe.text,o.fix_romaji)){
+  if(lastMe&&!lastMe.fb&&o.fix&&o.fix_romaji&&!aiSame(o.fix_romaji,o.romaji)&&!(/[?？]/.test(o.fix+o.fix_romaji)&&!/[?？]|\bka\b/.test(lastMe.text))&&aiRealFix(lastMe.text,o.fix_romaji)){
    lastMe.fb={better:aiRomaji(o.fix_romaji),better_jp:aiFuri(o.fix,o.fix_romaji),better_en:'',note:String(o.note||'')};lastMe.fb.added=pick.goals?false:addMistake(lastMe.fb)}
   if(pick.goals&&Array.isArray(o.goals)&&lastMe)talk.goals=[...new Set([...(talk.goals||[]),...o.goals.map(Number).filter(n=>n>=1&&n<=pick.goals.length)])];
   const jp=aiFuri(o.jp,o.romaji);if(!jp)throw new Error('empty');
   talk.msgs.push({who:'ai',jp,romaji:aiRomaji(o.romaji),en:String(o.en||''),suggest:String(o.idea||''),raw});
   bump();if(S.set.auto)say(jp)}
- catch(e){console.warn(e);if(talk===mine)talk.msgs.push({who:'err',text:T('The offline AI stopped. Send your line again. If it keeps happening, choose the smaller model in Settings → Offline AI.','Die Offline-KI hat angehalten. Schick deine Zeile noch einmal. Wenn das öfter passiert, nimm das kleinere Modell unter Einstellungen → Offline-KI.')})}
+ catch(e){console.warn(e);if(talk===mine)talk.msgs.push({who:'err',text:T('The offline AI stopped. Send your line again. If it keeps happening, choose the smaller model in Settings → Offline AI.','Die Offline-KI hat angehalten. Schick deine Zeile noch einmal. Wenn das öfter passiert, nimm das kleinere Modell unter Einstellungen → Offline-KI.')+(AI.err?` (${AI.err})`:'')})}
  finally{mine.busy=false;if(talk===mine)drawTalk()}};
 /* Corrections from a small model are sometimes wrong, so they only become flashcards if the learner wants that. */
 const addMistake0=addMistake;addMistake=fb=>(fb&&(fb.src==='read'||fb.src==='dict'))||AI.cards?addMistake0(fb):false;
@@ -5428,17 +5435,18 @@ fqSentences=async()=>false;const fqSentHtml0=fqSentHtml;fqSentHtml=i=>FQS[i]?fqS
 /* ---------- setup page (#ai) ---------- */
 function viewAI(){const has=m=>aiHave.has(m.id),cur0=aiModel(),sp=Object.entries(AI.speed).filter(([k])=>cur0&&k.startsWith(cur0.id));
  app.innerHTML=`<h1>${T('Offline AI','Offline-KI')}</h1><p class="mut" style="margin:6px 0 16px">${T('Runs on this phone, also in flight mode. It powers Free talk, missions, the diary and "Ask why". Download it once on Wi-Fi and keep this page open until it is done.','Läuft auf diesem Handy, auch im Flugmodus. Damit funktionieren Gespräch, Missionen, Tagebuch und „Warum?“. Lade sie einmal im WLAN herunter und lass diese Seite offen, bis sie fertig ist.')}</p>
- ${aiCrash?`<p class="fbn" style="max-width:none">${T('The app closed while the AI was starting last time. It will now start in a slower but safer way. If it closes again, use the smaller model.','Beim letzten Start der KI hat sich die App geschlossen. Sie startet jetzt langsamer, aber sicherer. Wenn das wieder passiert, nimm das kleinere Modell.')}</p>`:''}
+ ${aiCrash?`<p class="fbn" style="max-width:none">${T('The app closed while the AI was starting last time. Close other apps and try again. If it closes again, use the smaller model.','Beim letzten Start der KI hat sich die App geschlossen. Schließ andere Apps und versuch es noch einmal. Wenn das wieder passiert, nimm das kleinere Modell.')}</p>`:''}
  ${AI_MODELS.map(m=>`<div class="ask" style="margin-bottom:12px"><div class="p" style="margin:0">${m.name} · ${m.size}${has(m)?` <span style="color:var(--ok)">✓ ${AI.model===m.id?T('in use','aktiv'):T('downloaded','geladen')}</span>`:''}</div><p class="small mut" style="margin:4px 0 10px">${T(m.en,m.de)}</p>
   ${aiDl&&aiDl.id===m.id?`<progress id="aiprog" max="100" value="${aiDl.pct}" style="width:100%"></progress><p class="small" id="aipct" style="margin:6px 0">${aiDl.pct}%</p><button class="btn ghost" data-ai="stop">${T('Pause','Anhalten')}</button>`
   :`<div class="row">${has(m)?(AI.model===m.id?'':`<button class="btn c" data-ai="use:${m.id}">${T('Use this one','Dieses benutzen')}</button>`)+`<button class="btn ghost" data-ai="del:${m.id}">${T('Delete','Löschen')}</button>`:`<button class="btn c" data-ai="get:${m.id}" ${aiDl?'disabled':''}>${T('Download','Herunterladen')}</button>`}</div>`}</div>`).join('')}
  ${cur0?`<div class="row" style="margin:16px 0 8px"><button class="btn c" data-ai="test">${T('Test it','Testen')}</button><a class="btn ghost" href="#talk-friend">${T('Open Free talk','Gespräch öffnen')}</a></div>`:''}
  <p id="aimsg" class="small" style="min-height:1.4em;white-space:pre-line">${esc(aiMsg)}</p>
- ${cur0?`<label class="opt">${T('Runs on','Läuft auf')}<select id="aigpu"><option value="auto">${T('Automatic (graphics chip first)','Automatisch (zuerst Grafikchip)')}</option><option value="cpu">${T('Processor only','Nur Prozessor')}</option></select></label>
+ ${cur0?`<label class="opt">${T('Runs on','Läuft auf')}<select id="aigpu"><option value="cpu">${T('Processor (recommended)','Prozessor (empfohlen)')}</option><option value="gpu">${T('Graphics chip (experimental)','Grafikchip (experimentell)')}</option></select></label>
  <label class="opt">${T('Turn its corrections into flashcards (it can be wrong)','Aus ihren Korrekturen Karteikarten machen (sie kann sich irren)')}<input type="checkbox" id="aicards" ${AI.cards?'checked':''}></label>
  ${sp.length?`<p class="small mut">${T('Last speed','Letztes Tempo')}: ${sp.map(([k,v])=>`${v} ${T('tokens per second','Tokens pro Sekunde')} (${k.endsWith('gpu')?T('graphics chip','Grafikchip'):T('processor','Prozessor')})`).join(', ')}</p>`:''}`:''}
+ ${AI.err?`<p class="small mut">${T('Last error','Letzter Fehler')}: ${esc(AI.err)} · ${crossOriginIsolated?T('several cores','mehrere Kerne'):T('one core','ein Kern')}</p>`:''}
  <p class="small mut">${T('It is much smaller than Claude: good for practice, but do not trust every correction.','Sie ist viel kleiner als Claude: gut zum Üben, aber verlass dich nicht auf jede Korrektur.')}</p>`;
- const g=document.getElementById('aigpu');if(g){g.value=AI.gpu===false?'cpu':'auto';g.onchange=()=>{AI.gpu=g.value==='cpu'?false:null;aiSave()}}
+ const g=document.getElementById('aigpu');if(g){g.value=AI.gpu===true?'gpu':'cpu';g.onchange=()=>{AI.gpu=g.value==='gpu';aiSave()}}
  const c=document.getElementById('aicards');if(c)c.onchange=()=>{AI.cards=c.checked;aiSave()}}
 const aiRedraw=()=>{if(location.hash==='#ai')viewAI()};
 async function aiGet(m){if(aiDl)return;const ac=new AbortController();aiDl={id:m.id,pct:0,ac};aiMsg='';aiRedraw();let lock=null;
@@ -5451,7 +5459,7 @@ async function aiGet(m){if(aiDl)return;const ac=new AbortController();aiDl={id:m
  finally{if(lock)lock.release().catch(()=>{});aiDl=null;aiRedraw()}}
 async function aiTest(){aiMsg=T('Testing…','Test läuft…');aiRedraw();const t0=performance.now();
  try{const r=await aiRun([{role:'user',content:'日本語で短く自己紹介をしてください。二文だけ。'}],{max:90,quiet:true,onText:t=>{const el=document.getElementById('aimsg');if(el)el.textContent=t}});
-  aiMsg=`✓ ${r.trim()}\n${T('It works.','Es funktioniert.')} ${((performance.now()-t0)/1000).toFixed(0)} s, ${AI.speed[wlKey]||'?'} ${T('tokens per second','Tokens pro Sekunde')} (${wlKey.endsWith('gpu')?T('graphics chip','Grafikchip'):T('processor','Prozessor')}).`;aiCrash=false}
+  aiMsg=`✓ ${r.trim()}\n${T('It works.','Es funktioniert.')} ${((performance.now()-t0)/1000).toFixed(0)} s, ${AI.speed[wlKey]||'?'} ${T('tokens per second','Tokens pro Sekunde')} (${wlKey.endsWith('gpu')?T('graphics chip','Grafikchip'):T('processor','Prozessor')}).`;aiCrash=false;AI.err='';aiSave()}
  catch(e){console.warn(e);aiMsg=T('The test failed: ','Der Test ist fehlgeschlagen: ')+String(e&&e.message||e).slice(0,200)}
  aiRedraw()}
 app.addEventListener('click',async e=>{const b=e.target.closest('[data-ai]');if(!b)return;const[k,id]=b.dataset.ai.split(':'),m=AI_MODELS.find(x=>x.id===id);
